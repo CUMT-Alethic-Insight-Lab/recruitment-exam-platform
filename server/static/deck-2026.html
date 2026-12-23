@@ -270,7 +270,7 @@ h2.title .em { color: var(--gold); font-weight: 400; }
 .s-end .links a { color: var(--blue); }
 .s-end .keys { margin-top: 58px; font: 400 19.5px var(--mono); letter-spacing: 0.22em; color: var(--ghost); }
 
-/* ---------- 总览模式（Esc）：4 列 × 4 行，缩略 0.19 ---------- */
+/* ---------- 总览模式（Esc） ---------- */
 body.ov .stage { background: #0a0b16; }
 body.ov .frame, body.ov .corner, body.ov .chrome, body.ov .progress, body.ov .rail { display: none; }
 body.ov .slide {
@@ -278,26 +278,13 @@ body.ov .slide {
   opacity: 1; visibility: visible; transition: none;
   transform-origin: top left; pointer-events: auto; cursor: pointer;
   outline: 1px solid var(--line-hi); outline-offset: -1px;
-  background: var(--bg); transform: scale(0.19);
+  background: var(--bg);
 }
 body.ov .slide:hover { outline-color: var(--gold); }
 body.ov .slide::after {
   content: attr(data-title); position: absolute; top: -40px; left: 2px;
   font: 400 60px var(--mono); letter-spacing: 0.2em; color: var(--faint); white-space: nowrap;
 }
-body.ov .slide:nth-of-type(1)  { top: 62px;  left: 177px; }
-body.ov .slide:nth-of-type(2)  { top: 62px;  left: 577px; }
-body.ov .slide:nth-of-type(3)  { top: 62px;  left: 977px; }
-body.ov .slide:nth-of-type(4)  { top: 62px;  left: 1377px; }
-body.ov .slide:nth-of-type(5)  { top: 327px; left: 177px; }
-body.ov .slide:nth-of-type(6)  { top: 327px; left: 577px; }
-body.ov .slide:nth-of-type(7)  { top: 327px; left: 977px; }
-body.ov .slide:nth-of-type(8)  { top: 327px; left: 1377px; }
-body.ov .slide:nth-of-type(9)  { top: 592px; left: 177px; }
-body.ov .slide:nth-of-type(10) { top: 592px; left: 577px; }
-body.ov .slide:nth-of-type(11) { top: 592px; left: 977px; }
-body.ov .slide:nth-of-type(12) { top: 592px; left: 1377px; }
-body.ov .slide:nth-of-type(13) { top: 857px; left: 177px; }
 body.ov .slide.active { outline-color: var(--gold); }
 
 @media print {
@@ -499,16 +486,16 @@ section[data-title="成果"] .load-row { gap:28px; }
 section[data-title="成果"] .load.cert { padding:10px; gap:10px; }
 section[data-title="成果"] .load.cert .cert-cap { font-size:22px; }
 .shot-page .shot-big { margin:auto 0; align-self:center; text-align:center; }
-.shot-page .shot-big img { display:inline-block; border:1px solid var(--gold-dim); padding:10px; background:rgba(208,162,74,.04); max-width:1560px; }
+.shot-page .shot-big img { display:inline-block; border:1px solid var(--gold-dim); padding:10px; background:rgba(208,162,74,.04); max-width:1560px; height:auto; }
 .shot-page .shot-big figcaption { margin-top:14px; font:400 20px var(--mono); letter-spacing:0.14em; color:var(--faint); }
 .shot-page .foot-note { margin-bottom:52px; }
 .shot-page .shot-duo { display:flex; gap:36px; margin:auto 0; align-self:center; align-items:flex-start; }
-.shot-page .shot-seg { margin:0; text-align:center; }
-.shot-page .shot-seg img { display:block; height:640px; border:1px solid var(--gold-dim); padding:8px; background:rgba(208,162,74,.04); }
+.shot-page .shot-seg { margin:0; text-align:center; min-width:0; }
+.shot-page .shot-seg img { display:block; width:auto; height:auto; max-width:100%; max-height:640px; object-fit:contain; border:1px solid var(--gold-dim); padding:8px; background:rgba(208,162,74,.04); }
 .shot-page .shot-seg figcaption { margin-top:12px; font:400 19px var(--mono); letter-spacing:0.12em; color:var(--faint); }
 .shot-page .shot-big.wide img { width:1180px; }
 .load.cert { padding:14px; align-items:center; justify-content:center; gap:12px; }
-.load.cert img { width:100%; display:block; }
+.load.cert img { width:100%; height:auto; display:block; }
 .load.cert .cert-cap { font:400 20px var(--mono); letter-spacing:0.25em; color:var(--muted); }
 .qr-box .box.has-qr { border-style:solid; border-color:rgba(232,234,246,0.35); padding:16px; }
 .qr-box .box.has-qr img { width:100%; height:100%; object-fit:contain; display:block; }
@@ -831,9 +818,38 @@ section[data-title="成果"] .load.cert .cert-cap { font-size:22px; }
   function next() { go(idx + 1); }
   function prev() { go(idx - 1); }
 
+  function layoutOverview() {
+    const columns = Math.ceil(total / 4);
+    const rows = Math.ceil(total / columns);
+    const gap = 40;
+    const scale = Math.max(0.05, Math.min(
+      0.19,
+      (1920 - 120 - gap * (columns - 1)) / (1920 * columns),
+      (1080 - 60 - gap * (rows - 1)) / (1080 * rows)
+    ));
+    const width = 1920 * scale;
+    const height = 1080 * scale;
+    const startX = (1920 - width * columns - gap * (columns - 1)) / 2;
+    const startY = (1080 - height * rows - gap * (rows - 1)) / 2;
+    slides.forEach(function (slide, index) {
+      slide.style.left = (startX + index % columns * (width + gap)) + "px";
+      slide.style.top = (startY + Math.floor(index / columns) * (height + gap)) + "px";
+      slide.style.transform = "scale(" + scale + ")";
+    });
+  }
+
   function toggleOverview(force) {
     const on = force !== undefined ? force : !document.body.classList.contains("ov");
     document.body.classList.toggle("ov", on);
+    if (on) {
+      layoutOverview();
+      return;
+    }
+    slides.forEach(function (slide) {
+      slide.style.left = "";
+      slide.style.top = "";
+      slide.style.transform = "";
+    });
   }
 
   /* 键盘 */
