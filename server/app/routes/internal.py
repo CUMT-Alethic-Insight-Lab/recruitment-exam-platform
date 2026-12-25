@@ -70,6 +70,8 @@ async def ingest_staged(request: Request,
     results = []
     any_new = False
     with db.connection() as conn:
+        # 与直传串行执行读取、判重和更新，避免并发覆盖同会话 slots。
+        conn.execute("BEGIN IMMEDIATE")
         get_campaign_or_404(conn, cid)
         row = conn.execute(
             "SELECT * FROM exam_session WHERE id = ?", (sid,)).fetchone()
@@ -86,7 +88,8 @@ async def ingest_staged(request: Request,
                                     detail=f"slot {slot_key} 缺清洗件")
             data, digest = _load_file(staged_files, cleaned_meta)
             # 台账幂等：同 session+slot+hash 直接 ack（重发/直连竞态）
-            if submission.ledger_seen(sid, slot, digest):
+            if (slot in submission.received_slots(row)
+                    and submission.ledger_seen(sid, slot, digest)):
                 results.append({"slot": slot, "status": "deduped"})
                 continue
             # 状态校验与正常交卷同口径

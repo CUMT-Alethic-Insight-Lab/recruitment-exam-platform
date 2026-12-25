@@ -86,6 +86,24 @@ def ledger_append(*, session_id: str, slot: int, sha256: str, source: str) -> No
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+def received_slots(row: sqlite3.Row) -> list[int]:
+    """仅返回主库实际登记的题号。旧整卷用 -1，LAN 标记不能证明任何题目。"""
+    if row["status"] != "uploaded":
+        return []
+    result = [-1] if row["cleaned_file_path"] else []
+    try:
+        slots = json.loads(row["slots"] or "{}")
+    except ValueError:
+        return result
+    if isinstance(slots, dict):
+        result.extend(sorted(
+            int(key) for key, entry in slots.items()
+            if key.isascii() and key.isdigit() and len(key) <= 20
+            and str(int(key)) == key and isinstance(entry, dict) and entry.get("path")
+        ))
+    return result
+
+
 def commit_uploaded(conn: sqlite3.Connection, row: sqlite3.Row, *,
                     slot: int = -1, cleaned_path: Path | None = None,
                     cleaned_name: str = "", repo_url: str | None = None,
@@ -95,11 +113,13 @@ def commit_uploaded(conn: sqlite3.Connection, row: sqlite3.Row, *,
                     uploaded_at: str | None = None) -> tuple[sqlite3.Row, bool]:
     """交卷落库收敛点。返回 (更新后的会话行, 是否本次新落库)。
 
-    台账命中（同 session+slot+hash）→ 幂等跳过，返回 (当前行, False)；
+    台账和主库均命中（同 session+slot+hash）→ 幂等跳过，返回 (当前行, False)；
     否则按 slot/lan 形态落库并登记台账（source: direct|lan|staged）。
     """
     cleaned_hash = next((h for field, h in file_hashes if field == "cleaned"), "")
-    if ledger_seen(row["id"], slot, cleaned_hash):
+    # 台账是独立文件，多题转发后续失败时 SQLite 回滚不会撤销前题台账。
+    seen = ledger_seen(row["id"], slot, cleaned_hash)
+    if seen and slot in received_slots(row):
         return row, False
     uploaded_at = uploaded_at or _now_iso()
     sid = row["id"]
@@ -141,6 +161,8 @@ def commit_uploaded(conn: sqlite3.Connection, row: sqlite3.Row, *,
         (uploaded_at, row["campaign_id"], row["student_id"]),
     )
     for field, digest in file_hashes:
+        if seen and (field == "cleaned" or ledger_seen(sid, slot, digest)):
+            continue
         ledger_append(session_id=sid, slot=slot, sha256=digest, source=source)
     updated = conn.execute(
         "SELECT * FROM exam_session WHERE id = ?", (sid,)).fetchone()

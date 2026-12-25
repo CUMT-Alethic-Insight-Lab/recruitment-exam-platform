@@ -57,6 +57,7 @@ def test_slot_uploads_independent_and_idempotent(client, cid, admin_headers):
         res = _upload_slot(client, cid, session_id, token, i, text)
         assert res.status_code == 200, res.text
         assert res.json()["status"] == "uploaded"
+        assert res.json()["received_slots"] == list(range(i + 1))
 
     # 同槽位重复 → 409 already_uploaded（客户端视为成功）
     res = _upload_slot(client, cid, session_id, token, 1, "重复")
@@ -182,6 +183,9 @@ def test_legacy_whole_upload_unaffected(client, cid, admin_headers):
                      headers=admin_headers)
     assert res.status_code == 200
     assert res.json()[0]["q"] == "whole"
+    receipt = client.get(f"/api/campaigns/{cid}/sessions/{session_id}/receipt",
+                         headers={"X-Session-Token": token})
+    assert receipt.json()["received_slots"] == [-1]
 
     # 整卷已交后再整卷交 → 409
     res = client.post(
