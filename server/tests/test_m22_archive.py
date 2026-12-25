@@ -3,7 +3,7 @@
 会话转 uploaded（直连/P2P/ingest 共用收敛点触发）后后台归档到本地 git 克隆：
 - 目录 {campaign_id}/{student_id}/；清洗件转 md（逐题 cleaned_qN.md / 单槽
   cleaned.md，头部学号/轨迹/开考/交卷——与下载接口同口径）
-- 有 repo_url 写 README.md；zip 附件解压成 attachment/（防 zip-slip），非 zip 原样复制
+- 有 repo_url 写 events/，保留全量清单；zip 附件解压成 attachment/（防 zip-slip），非 zip 原样复制
 - git add/commit/push（无变更跳过）；push 失败入 data/archive_queue.jsonl，
   flush_queue 补推成功后清空
 
@@ -92,6 +92,10 @@ def _git(repo: Path, *args: str) -> str:
 def test_archive_slot_layout(client, cid, archive_repo):
     repo, bare = archive_repo
     sid, token = _enroll(client, cid, "08272101")
+    target = repo / cid / "08272101"
+    target.mkdir(parents=True)
+    index = target / "README.md"
+    index.write_bytes(b"prior history\n")
     res = client.post(
         f"/api/campaigns/{cid}/sessions",
         data={"session_id": sid, "slot": "0",
@@ -107,14 +111,16 @@ def test_archive_slot_layout(client, cid, archive_repo):
     )
     assert res.status_code == 200, res.text
 
-    target = repo / cid / "08272101"
     md = (target / "cleaned_q0.md").read_text(encoding="utf-8")
     assert "学号：08272101" in md
     assert "第 1 题" in md
     assert "## 👤 用户" in md
     assert "帮我写个函数" in md
-    assert "https://github.com/x/arch" in (target / "README.md").read_text(
-        encoding="utf-8")
+    assert index.read_bytes() == b"prior history\n"
+    entry, = (target / "events").glob("*.md")
+    body = entry.read_text(encoding="utf-8")
+    assert sid in body and "https://github.com/x/arch" in body
+    assert archive.archive_session(sid)["committed"] is False
     # zip 解压成 attachment/ 入库，不存 zip 本体；zip-slip 成员被拒
     assert (target / "attachment" / "notes" / "readme.txt").is_file()
     assert not (target / "attachment.zip").exists()
@@ -140,7 +146,8 @@ def test_archive_whole_upload_cleaned_md(client, cid, archive_repo):
     target = repo / cid / "08272102"
     md = (target / "cleaned.md").read_text(encoding="utf-8")
     assert "学号：08272102" in md
-    assert not (target / "README.md").exists()  # 无 repo_url 不写
+    assert not (target / "README.md").exists()
+    assert not (target / "events").exists()
 
 
 def test_archive_push_failure_enqueues_then_flush(client, cid, archive_repo,
