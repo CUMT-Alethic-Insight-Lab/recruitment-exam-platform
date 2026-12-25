@@ -22,6 +22,35 @@ class LanUploadedBody(BaseModel):
     repo_url: str = ""
 
 
+class UploadResponse(ExamSessionOut):
+    received_slots: list[int]
+
+
+def _receipt(row) -> dict:
+    return {"campaign_id": row["campaign_id"], "session_id": row["id"],
+            "status": row["status"], "received_slots": submission.received_slots(row)}
+
+
+def _authenticated_session(conn, cid, sid, token):
+    get_campaign_or_404(conn, cid)
+    row = get_session_or_404(conn, sid)
+    if row["campaign_id"] != cid:
+        raise HTTPException(status_code=404, detail="会话不属于该批次")
+    if not token or not hmac.compare_digest(row["session_token"], token):
+        raise HTTPException(status_code=401, detail="会话凭证无效")
+    return row
+
+
+@router.get("/{cid}/sessions/{sid}/receipt")
+def session_receipt(cid: str, sid: str, x_session_token: str | None = Header(default=None)):
+    """按会话凭证查主库。热备快照和暂存件均不能签发正式回执。"""
+    if config.IS_EDGE:
+        raise HTTPException(status_code=503, detail="请稍后向主库查询回执")
+    with db.connection() as conn:
+        row = _authenticated_session(conn, cid, sid, x_session_token)
+        return JSONResponse(_receipt(row), headers={"Cache-Control": "no-store"})
+
+
 def _uploads_dir(cid: str, sid: str) -> Path:
     return Path(config.DATA_DIR) / "uploads" / cid / sid
 
@@ -71,10 +100,10 @@ def _stage_on_edge(cid: str, session_id: str, slot: int, repo_url: str,
     return JSONResponse(
         status_code=202,
         content={"status": "pending_sync", "session_id": session_id,
-                 "campaign_id": cid})
+                 "campaign_id": cid, "slot": slot})
 
 
-@router.post("/{cid}/sessions", response_model=ExamSessionOut)
+@router.post("/{cid}/sessions", response_model=UploadResponse)
 def upload_session(
     cid: str,
     session_id: str = Form(...),
@@ -83,6 +112,7 @@ def upload_session(
     cleaned: UploadFile = File(...),
     attachment: UploadFile | None = File(None),
     x_session_token: str | None = Header(default=None),
+    x_submission_receipt: str | None = Header(default=None),
 ):
     """交卷。slot >= 0 时为逐题提交：同一考试会话按题各存一份清洗件
     （cleaned_q{N}.jsonl，登记进行 slots JSON），每题独立幂等；
@@ -92,13 +122,8 @@ def upload_session(
         return _stage_on_edge(cid, session_id, slot, repo_url, cleaned,
                               attachment, x_session_token)
     with db.connection() as conn:
-        get_campaign_or_404(conn, cid)
-        row = get_session_or_404(conn, session_id)
-        if row["campaign_id"] != cid:
-            raise HTTPException(status_code=404, detail="会话不属于该批次")
-        if not x_session_token or not hmac.compare_digest(
-                row["session_token"], x_session_token):
-            raise HTTPException(status_code=401, detail="会话凭证无效")
+        conn.execute("BEGIN IMMEDIATE")
+        row = _authenticated_session(conn, cid, session_id, x_session_token)
         slot_key = str(slot)
         try:
             slots = json.loads(row["slots"] or "{}")
@@ -110,14 +135,15 @@ def upload_session(
             if slot_key in slots:
                 raise HTTPException(
                     status_code=409,
-                    detail={"code": "already_uploaded",
+                    detail={**_receipt(row), "code": "already_uploaded",
                             "message": "该题已交卷，请勿重复提交"},
                 )
         else:
             if row["status"] == "uploaded":
                 raise HTTPException(
                     status_code=409,
-                    detail={"code": "already_uploaded", "message": "该会话已交卷，请勿重复提交"},
+                    detail={**_receipt(row), "code": "already_uploaded",
+                            "message": "该会话已交卷，请勿重复提交"},
                 )
             if row["status"] != "draft":
                 raise HTTPException(status_code=409, detail="会话已作废，无法交卷")
@@ -149,7 +175,10 @@ def upload_session(
             source="direct")
     if is_new:
         archive.trigger(session_id)
-    return _row_to_out(updated)
+    if x_submission_receipt == "1":
+        return JSONResponse({"id": session_id, **_receipt(updated)})
+    return UploadResponse(**_row_to_out(updated).model_dump(),
+                          received_slots=submission.received_slots(updated))
 
 
 @router.post("/{cid}/sessions/{sid}/lan-uploaded", response_model=ExamSessionOut)

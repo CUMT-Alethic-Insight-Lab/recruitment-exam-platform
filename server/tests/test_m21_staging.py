@@ -103,6 +103,14 @@ def test_edge_slot_upload_staged(client, cid, edge_mode):
     sid, token = _enroll(client, cid, "08271102")
     res = _post_upload(client, cid, sid, token, slot=2, text="第三题")
     assert res.status_code == 202
+    assert res.json() == {"campaign_id": cid, "session_id": sid,
+                          "slot": 2, "status": "pending_sync"}
+    receipt = client.get(f"/api/campaigns/{cid}/sessions/{sid}/receipt",
+                         headers={"X-Session-Token": token})
+    assert receipt.status_code == 503
+    mine = client.get(f"/api/campaigns/{cid}/exam/my_sessions",
+                      headers=applicant_headers(client, cid, "08271102"))
+    assert "received_slots" not in mine.json()[0]
     sdir = edge_mode / "staging" / sid
     assert (sdir / "cleaned_q2.jsonl").is_file()
     meta = json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
@@ -289,6 +297,80 @@ def test_ingest_direct_race_deduped(client, cid, ingest_env):
     res = _ingest(client, cid, sid, slot_payloads={0: content})
     assert res.status_code == 200
     assert res.json()["results"] == [{"slot": 0, "status": "deduped"}]
+
+
+def test_receipt_partial_retry_and_void(client, cid, admin_headers, ingest_env):
+    sid, token = _enroll(client, cid, "08271205")
+    _, other_token = _enroll(client, cid, "08271206")
+    base = f"/api/campaigns/{cid}"
+    url = f"{base}/sessions/{sid}/receipt"
+    headers = {"X-Session-Token": token}
+    mine = applicant_headers(client, cid, "08271205")
+
+    def check(status, slots):
+        res = client.get(url, headers=headers)
+        assert res.status_code == 200
+        assert res.headers["cache-control"] == "no-store"
+        assert res.json() == {"campaign_id": cid, "session_id": sid,
+                              "status": status, "received_slots": slots}
+        item, = client.get(f"{base}/exam/my_sessions", headers=mine).json()
+        assert item["session_id"] == sid and item["status"] == status
+        assert item["received_slots"] == slots
+        assert not {"slots", "cleaned_file_path", "attachment_file_path",
+                    "session_token", "student_id"} & item.keys()
+
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers={"X-Session-Token": other_token}).status_code == 401
+    assert client.get(f"/api/campaigns/unknown/sessions/{sid}/receipt",
+                      headers=headers).status_code == 404
+    check("draft", [])
+    res = client.post(f"{base}/sessions", data={"session_id": sid, "slot": 1},
+                      files={"cleaned": ("q.jsonl", b'{"q":1}\n')},
+                      headers={**headers, "X-Submission-Receipt": "1"})
+    assert res.json() == {"id": sid, "session_id": sid, "campaign_id": cid,
+                          "status": "uploaded", "received_slots": [1]}
+    check("uploaded", [1])
+    duplicate = _post_upload(client, cid, sid, token, slot=1)
+    assert duplicate.status_code == 409
+    detail = duplicate.json()["detail"]
+    assert detail["code"] == "already_uploaded" and detail["session_id"] == sid
+    assert detail["campaign_id"] == cid and detail["received_slots"] == [1]
+    assert _ingest(client, cid, sid, slot_payloads={0: b'{"q":0}\n'}).status_code == 200
+    check("uploaded", [0, 1])
+    review = client.get(f"{base}/review/sessions", headers=admin_headers).json()
+    item, = [item for item in review if item["session_id"] == sid]
+    assert set(item["slots"]) == {"0", "1"}
+    for slot in (0, 1):
+        assert client.get(f"{base}/sessions/{sid}/cleaned?slot={slot}",
+                          headers=admin_headers).json() == [{"q": slot}]
+    assert client.post(f"{base}/exam/void", json={"student_id": "08271205"},
+                       headers=admin_headers).status_code == 200
+    check("voided", [])
+    assert _ingest(client, cid, sid, slot_payloads={0: b'{"q":0}\n'}).status_code == 409
+
+
+def test_ingest_retry_after_later_slot_rollback(client, cid, ingest_env, monkeypatch):
+    sid, token = _enroll(client, cid, "08271207")
+    payload = {0: b"{}\n", 1: b"{}\n"}
+    url = f"/api/campaigns/{cid}/sessions/{sid}/receipt"
+    headers = {"X-Session-Token": token}
+    original = submission.commit_uploaded
+
+    def fail_second(*args, **kwargs):
+        if kwargs["slot"] == 1:
+            raise OSError("synthetic write failure")
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(submission, "commit_uploaded", fail_second)
+        with pytest.raises(OSError, match="synthetic write failure"):
+            _ingest(client, cid, sid, slot_payloads=payload)
+    assert client.get(url, headers=headers).json()["received_slots"] == []
+    for expected in ("ingested", "deduped"):
+        res = _ingest(client, cid, sid, slot_payloads=payload)
+        assert res.json()["results"] == [{"slot": i, "status": expected} for i in payload]
+        assert client.get(url, headers=headers).json()["received_slots"] == [0, 1]
+        assert [record["slot"] for record in submission.load_ledger()] == [0, 1]
 
 
 def test_ingest_secret_required(client, cid, ingest_env):

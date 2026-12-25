@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from .. import archive, auth, config, db, staging
+from .. import archive, auth, config, db, staging, submission
 from ..auth import require_admin, require_applicant
 from ..constants import EXAM_TRACKS, MAX_ATTACHMENT_BYTES
 from ..db import DEFAULT_EXAM_CONFIG
@@ -392,11 +392,12 @@ def my_sessions(cid: str, student_id: str = Depends(require_applicant)):
 
     返回 [{session_id, track, domain_tags, status, opened_at, uploaded_at,
     repo_url}]，新的在前；已作废会话保留并以 status="voided" 标注
-    （页面只把 uploaded 计为「已提交」）。"""
+    （页面只把 uploaded 计为「已提交」）。仅主库附带 received_slots。"""
     with db.connection() as conn:
         get_campaign_or_404(conn, cid)
         rows = conn.execute(
             "SELECT id, track, domain_tags, status, opened_at, uploaded_at, repo_url"
+            ", slots, cleaned_file_path"
             " FROM exam_session WHERE campaign_id = ? AND student_id = ?"
             " ORDER BY opened_at DESC",
             (cid, student_id),
@@ -409,6 +410,7 @@ def my_sessions(cid: str, student_id: str = Depends(require_applicant)):
             tags = []
         out.append({
             "session_id": r["id"],
+            **({} if config.IS_EDGE else {"received_slots": submission.received_slots(r)}),
             "track": r["track"],
             "domain_tags": tags,
             "status": r["status"],
