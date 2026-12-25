@@ -7,7 +7,7 @@ trigger() 触发后台归档，绝不阻塞交卷响应：
   目录 {campaign_id}/{student_id}/
 - 清洗件用 cleaned_report 转 md（逐题 slot 各一份 cleaned_qN.md，单槽
   cleaned.md，头部带学号/轨迹/开考/交卷时间——与下载接口同口径）
-- 有 repo_url → 该目录写 README.md 贴 GitHub 链接
+- 有 repo_url → events/ 追加交卷记录，考生 README.md 由对账工具独写
 - 附件为 zip → 解压成 attachment/ 目录入库（不存 zip 本体，防 zip-slip）；
   非 zip 附件原样复制进 attachment/
 - git add -A && commit && push（无变更跳过）；push 用 ARCHIVE_GITHUB_TOKEN
@@ -20,6 +20,7 @@ trigger() 触发后台归档，绝不阻塞交卷响应：
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -198,12 +199,18 @@ def archive_session(session_id: str) -> dict:
         (target / "cleaned.md").write_text(md, encoding="utf-8")
         wrote = True
     if row["repo_url"]:
-        (target / "README.md").write_text(
+        event = (
             f"# {cid}/{student} 机试归档\n\n"
             f"- GitHub 仓库：{row['repo_url']}\n"
             f"- 考试会话：{session_id}\n"
-            f"- 交卷时间：{row['uploaded_at'] or ''}\n",
-            encoding="utf-8")
+            f"- 交卷时间：{row['uploaded_at'] or ''}\n"
+        ).encode("utf-8")
+        # 同一交卷重试不产生新记录，链接修订也保留旧记录。
+        events = target / "events"
+        events.mkdir(exist_ok=True)
+        entry = events / (hashlib.sha256(event).hexdigest() + ".md")
+        if not entry.exists():
+            entry.write_bytes(event)
         wrote = True
     att = row["attachment_file_path"]
     if att and Path(att).is_file():
